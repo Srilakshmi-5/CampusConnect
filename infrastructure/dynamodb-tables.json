@@ -1,0 +1,90 @@
+{
+  "tables": [
+    {
+      "TableName": "CampusConnectOpportunities",
+      "BillingMode": "PAY_PER_REQUEST",
+      "AttributeDefinitions": [
+        { "AttributeName": "id", "AttributeType": "S" },
+        { "AttributeName": "category", "AttributeType": "S" },
+        { "AttributeName": "deadline", "AttributeType": "S" },
+        { "AttributeName": "domain", "AttributeType": "S" }
+      ],
+      "KeySchema": [
+        { "AttributeName": "id", "KeyType": "HASH" }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "CategoryDeadlineIndex",
+          "KeySchema": [
+            { "AttributeName": "category", "KeyType": "HASH" },
+            { "AttributeName": "deadline", "KeyType": "RANGE" }
+          ],
+          "Projection": { "ProjectionType": "ALL" }
+        },
+        {
+          "IndexName": "DomainDeadlineIndex",
+          "KeySchema": [
+            { "AttributeName": "domain", "KeyType": "HASH" },
+            { "AttributeName": "deadline", "KeyType": "RANGE" }
+          ],
+          "Projection": { "ProjectionType": "ALL" }
+        }
+      ],
+      "SampleItem": {
+        "id": "opp-aws-cloud-intern-01",
+        "title": "AWS Cloud Engineering Summer Internship",
+        "organization": "Amazon Web Services",
+        "category": "Internship",
+        "domain": "Cloud",
+        "duration": "12 Weeks",
+        "type": "Free",
+        "mode": "Hybrid",
+        "eligibility": ["3rd Year", "4th Year"],
+        "deadline": "2026-12-20",
+        "description": "Design serverless microservices using Lambda, API Gateway, and DynamoDB.",
+        "applyLink": "https://aws.amazon.com/careers/students/",
+        "isVerified": true,
+        "isFeatured": true,
+        "createdAt": "2026-12-16T06:00:00.000Z",
+        "updatedAt": "2026-12-16T06:00:00.000Z"
+      }
+    },
+    {
+      "TableName": "CampusConnectUserSaved",
+      "BillingMode": "PAY_PER_REQUEST",
+      "AttributeDefinitions": [
+        { "AttributeName": "userId", "AttributeType": "S" },
+        { "AttributeName": "opportunityId", "AttributeType": "S" }
+      ],
+      "KeySchema": [
+        { "AttributeName": "userId", "KeyType": "HASH" },
+        { "AttributeName": "opportunityId", "KeyType": "RANGE" }
+      ],
+      "SampleItem": {
+        "userId": "cognito-sub-uuid",
+        "opportunityId": "opp-aws-cloud-intern-01",
+        "savedAt": "2026-12-16T10:30:00.000Z"
+      }
+    },
+    {
+      "TableName": "CampusConnectUserProfiles",
+      "BillingMode": "PAY_PER_REQUEST",
+      "AttributeDefinitions": [
+        { "AttributeName": "userId", "AttributeType": "S" }
+      ],
+      "KeySchema": [
+        { "AttributeName": "userId", "KeyType": "HASH" }
+      ]
+    },
+    {
+      "TableName": "CampusConnectContacts",
+      "BillingMode": "PAY_PER_REQUEST",
+      "AttributeDefinitions": [
+        { "AttributeName": "id", "AttributeType": "S" }
+      ],
+      "KeySchema": [
+        { "AttributeName": "id", "KeyType": "HASH" }
+      ]
+    }
+  ]
+}

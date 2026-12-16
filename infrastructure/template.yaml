@@ -1,0 +1,521 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  CampusConnect - Student Opportunity Hub
+  Serverless React + TypeScript architecture on AWS (S3, CloudFront, API Gateway, Lambda, DynamoDB, Cognito, CloudWatch)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  CorsAllowedOrigin:
+    Type: String
+    Default: '*'
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 15
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        OPPORTUNITIES_TABLE: !Ref OpportunitiesTable
+        USER_SAVED_TABLE: !Ref UserSavedTable
+        USER_PROFILES_TABLE: !Ref UserProfilesTable
+        CONTACTS_TABLE: !Ref ContactsTable
+        ALLOWED_ORIGIN: !Ref CorsAllowedOrigin
+        USE_LOCAL_DB: 'false'
+        ALLOW_LOCAL_MOCK_AUTH: 'false'
+
+Resources:
+  # ============================================================
+  # 1. Amazon DynamoDB Tables
+  # ============================================================
+  OpportunitiesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub campusconnect-opportunities-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: category
+          AttributeType: S
+        - AttributeName: deadline
+          AttributeType: S
+        - AttributeName: domain
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: CategoryDeadlineIndex
+          KeySchema:
+            - AttributeName: category
+              KeyType: HASH
+            - AttributeName: deadline
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: DomainDeadlineIndex
+          KeySchema:
+            - AttributeName: domain
+              KeyType: HASH
+            - AttributeName: deadline
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  UserSavedTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub campusconnect-user-saved-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: opportunityId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: opportunityId
+          KeyType: RANGE
+
+  UserProfilesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub campusconnect-user-profiles-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+
+  ContactsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub campusconnect-contacts-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  # ============================================================
+  # 2. Amazon Cognito Authentication (Students & Admins)
+  # ============================================================
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub campusconnect-users-${EnvironmentName}
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: name
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+        - Name: email
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+        - Name: yearOfStudy
+          AttributeDataType: String
+          Mutable: true
+          Required: false
+
+  CognitoUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub campusconnect-web-client-${EnvironmentName}
+      UserPoolId: !Ref CognitoUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  StudentsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Students
+      Description: Default role for college students
+      Precedence: 2
+      UserPoolId: !Ref CognitoUserPool
+
+  AdminsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admins
+      Description: Administrators allowed to create, edit, feature, and delete opportunities
+      Precedence: 1
+      UserPoolId: !Ref CognitoUserPool
+
+  # ============================================================
+  # 3. Amazon API Gateway (REST API + Cognito Authorizer)
+  # ============================================================
+  ApiGatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/campusconnect-${EnvironmentName}
+      RetentionInDays: 14
+
+  CampusConnectApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub campusconnect-api-${EnvironmentName}
+      StageName: !Ref EnvironmentName
+      Cors:
+        AllowMethods: "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: !Sub "'${CorsAllowedOrigin}'"
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiGatewayLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","resourcePath":"$context.resourcePath","status":"$context.status","responseLength":"$context.responseLength"}'
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt CognitoUserPool.Arn
+
+  # ============================================================
+  # 4. AWS Lambda Functions
+  # ============================================================
+  ListOpportunitiesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.listOpportunities
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        GetOpportunities:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities
+            Method: GET
+
+  GetOpportunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.getOpportunity
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        GetOpportunity:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities/{id}
+            Method: GET
+
+  CreateOpportunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.createOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        CreateOpportunity:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  UpdateOpportunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.updateOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        UpdateOpportunity:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities/{id}
+            Method: PUT
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  ToggleFeatureFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.toggleFeatureOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        ToggleFeature:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities/{id}/feature
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  DeleteOpportunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/opportunities.deleteOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        DeleteOpportunity:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /opportunities/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  ListSavedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/saved.listSaved
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref UserSavedTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        ListSaved:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /saved
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  SaveOpportunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/saved.saveOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UserSavedTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref OpportunitiesTable
+      Events:
+        SaveOpportunity:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /saved
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  RemoveSavedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/saved.unsaveOpportunity
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UserSavedTable
+      Events:
+        RemoveSaved:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /saved/{opportunityId}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  GetProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/profile.getProfile
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UserProfilesTable
+      Events:
+        GetProfile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /profile
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  UpdateProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/profile.updateProfile
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UserProfilesTable
+      Events:
+        UpdateProfile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /profile
+            Method: PUT
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  RecordViewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/profile.recordView
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UserProfilesTable
+      Events:
+        RecordView:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /profile/views
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  SubmitContactFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist
+      Handler: backend/src/handlers/contact.submitContact
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ContactsTable
+      Events:
+        SubmitContact:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CampusConnectApi
+            Path: /contact
+            Method: POST
+
+  # ============================================================
+  # 5. Amazon S3 + Amazon CloudFront (Frontend Hosting & CDN)
+  # ============================================================
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub campusconnect-web-${AWS::AccountId}-${EnvironmentName}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  CloudFrontOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub campusconnect-oac-${EnvironmentName}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: S3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt CloudFrontOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          ForwardedValues:
+            QueryString: false
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipal
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}
+
+Outputs:
+  ApiEndpointUrl:
+    Description: API Gateway REST API base URL
+    Value: !Sub https://${CampusConnectApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}
+  CloudFrontUrl:
+    Description: HTTPS URL for the CampusConnect web application
+    Value: !Sub https://${FrontendDistribution.DomainName}
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID for cache invalidation
+    Value: !Ref FrontendDistribution
+  FrontendBucketName:
+    Description: S3 Bucket for deploying frontend build artifacts
+    Value: !Ref FrontendBucket
+  CognitoUserPoolId:
+    Description: Amazon Cognito User Pool ID
+    Value: !Ref CognitoUserPool
+  CognitoClientId:
+    Description: Amazon Cognito App Client ID
+    Value: !Ref CognitoUserPoolClient

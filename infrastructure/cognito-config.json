@@ -1,0 +1,40 @@
+{
+  "UserPoolName": "campusconnect-users-prod",
+  "UsernameAttributes": ["email"],
+  "AutoVerifiedAttributes": ["email"],
+  "Policies": {
+    "PasswordPolicy": {
+      "MinimumLength": 8,
+      "RequireUppercase": true,
+      "RequireLowercase": true,
+      "RequireNumbers": true,
+      "RequireSymbols": false
+    }
+  },
+  "SchemaAttributes": [
+    { "Name": "name", "AttributeDataType": "String", "Required": true, "Mutable": true },
+    { "Name": "email", "AttributeDataType": "String", "Required": true, "Mutable": true },
+    { "Name": "yearOfStudy", "AttributeDataType": "String", "Required": false, "Mutable": true }
+  ],
+  "AppClient": {
+    "ClientName": "campusconnect-web-client-prod",
+    "GenerateSecret": false,
+    "ExplicitAuthFlows": [
+      "ALLOW_USER_SRP_AUTH",
+      "ALLOW_REFRESH_TOKEN_AUTH",
+      "ALLOW_USER_PASSWORD_AUTH"
+    ]
+  },
+  "Groups": [
+    {
+      "GroupName": "Admins",
+      "Precedence": 1,
+      "Description": "CampusConnect staff/administrators managing opportunities"
+    },
+    {
+      "GroupName": "Students",
+      "Precedence": 2,
+      "Description": "Authenticated students saving opportunities and tracking deadlines"
+    }
+  ]
+}
